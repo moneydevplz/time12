@@ -2054,6 +2054,16 @@
     border-left: 4px solid var(--danger); color: var(--text); font-size: 13px; line-height: 1.5;
   }
   .auto-error.show { display: block; }
+  .auto-privacy-row { grid-column: 1 / -1; padding-bottom: 14px; }
+  .auto-privacy {
+    display: flex; align-items: flex-start; gap: 10px; cursor: pointer; margin: 0;
+    font-size: 13px; line-height: 1.45; color: var(--text); text-transform: none; letter-spacing: normal; font-weight: 400;
+  }
+  .auto-privacy input { margin: 2px 0 0; flex-shrink: 0; }
+  .auto-privacy input:disabled { opacity: 0.5; cursor: wait; }
+  .auto-privacy b { display: block; font-weight: 600; }
+  .auto-privacy i { display: block; font-style: normal; font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  .ai-privacy-inline { margin: 4px 0 12px; }
   .ai-center { text-align: center; }
   .ai-spinner {
     width: 34px; height: 34px; border-radius: 50%; border: 3px solid var(--border);
@@ -5517,12 +5527,46 @@
     const m = automatedMeta[String(taskId)];
     if (!m || !m.owner) return '';
     const crit = (m.criteria || []).map(c => `<div class="ai-crit"><span>${escapeHtml(c.text)}</span><span class="ai-crit-pts">${c.marks}</span></div>`).join('');
+    const tid = escapeHtml(String(taskId));
+    const hide = m.pseudonymise !== false;
     return `
       <details class="ai-details">
-        <summary>WTCF (${m.totalMarks} ${m.totalMarks === 1 ? 'mark' : 'marks'}, accepted at ${m.passPercent || 60}%+)</summary>
+        <summary>WTCF (${m.totalMarks} ${m.totalMarks === 1 ? 'mark' : 'marks'}, accepted at ${m.passPercent || 60}%+)<span class="ai-when" style="margin-left:8px;" data-ai-pseudo-text="${tid}">${pseudoStatusText(hide)}</span></summary>
+        <label class="auto-privacy ai-privacy-inline"><input type="checkbox" data-ai-pseudo data-task-id="${tid}"${hide ? ' checked' : ''}><span><b>Hide student details from the AI</b><i>Applies to work marked from now on. Work that has already been marked keeps its result.</i></span></label>
         <div class="ai-wtcf">${escapeHtml(m.wtcf || '')}</div>
         ${crit ? `<div class="ai-sub">How the AI splits the marks</div>${crit}` : ''}
       </details>`;
+  }
+
+  function pseudoStatusText(on) {
+    return on ? '\u00b7 student details hidden from the AI' : '\u00b7 student details sent to the AI';
+  }
+
+  // Keeps every copy of the switch (and the note in the panel header) in step without re-rendering, so open panels stay open.
+  function syncPseudoUi(taskId, on) {
+    const id = String(taskId);
+    document.querySelectorAll('[data-ai-pseudo]').forEach(cb => { if (cb.dataset.taskId === id) cb.checked = on; });
+    document.querySelectorAll('[data-ai-pseudo-text]').forEach(s => { if (s.dataset.aiPseudoText === id) s.textContent = pseudoStatusText(on); });
+  }
+
+  async function setAutoPseudonymise(cb) {
+    const taskId = String(cb.dataset.taskId), want = cb.checked;
+    const m = automatedMeta[taskId];
+    cb.disabled = true;
+    try {
+      setStatus('saving');
+      const res = await autoApiCall({ action: 'set_pseudonymise', taskId, pseudonymise: want });
+      const on = res.pseudonymise !== false;
+      if (m) m.pseudonymise = on;
+      syncPseudoUi(taskId, on);
+      toast(on ? 'Student details are now hidden from the AI.' : 'Student details will now be sent to the AI.');
+    } catch (e) {
+      syncPseudoUi(taskId, m ? m.pseudonymise !== false : !want); // put the switch back to what the server still has
+      toast(e.message, 'error');
+    } finally {
+      setStatus('ready');
+      cb.disabled = false;
+    }
   }
 
   function aiResultTeacherHtml(taskId, userId) {
@@ -5737,6 +5781,9 @@
             <div class="auto-note">At or above this, the work is accepted and marked complete, with feedback. Below it, it is sent back and the student fixes it and resubmits.</div>
           </div>
         </div>
+        <div class="auto-privacy-row">
+          <label class="auto-privacy"><input type="checkbox" id="taskPseudoValue" checked><span><b>Hide student details from the AI</b><i>Before the AI reads a submission, the student's username, names introduced with a label like Name:, e-mail addresses, phone numbers and file names are swapped for stand-ins. A name written inside an ordinary sentence can't be spotted. You can change this later from the task's details.</i></span></label>
+        </div>
       </div>
 
       <div class="dialog-actions">
@@ -5864,8 +5911,10 @@
 
       // Automated tasks: the AI must confirm the text is a real WTCF BEFORE anything is created.
       let proof = null;
+      let pseudonymise = true;
       if (isAuto) {
         wtcfErr.classList.remove('show');
+        pseudonymise = document.getElementById('taskPseudoValue').checked;
         const wtcf = document.getElementById('wtcfInput').value.trim();
         const marks = Number(document.getElementById('taskMarksValue').value);
         if (wtcf.replace(/\s/g, '').length < 10) { showWtcfError(NOT_WTCF_TEXT); return; }
@@ -5897,7 +5946,7 @@
           const newId = extractTaskId(created);
           try {
             if (newId == null) throw new Error('The task id was missing from the server reply.');
-            await autoApiCall({ action: 'configure', proof, taskId: newId });
+            await autoApiCall({ action: 'configure', proof, taskId: newId, pseudonymise });
           } catch (cfgErr) {
             let rolledBack = false;
             if (newId != null) {
@@ -7757,6 +7806,10 @@ Marketing,alex99,</div>
       ${others ? `<h3 class="rq-h3">${items.length ? 'Other tasks' : 'Tasks you set'} <span class="tk-count">${others}</span></h3><div class="adm-folds">${folds}</div>` : ''}</section>`;
     if (!el.dataset.w) {
       el.dataset.w = '1';
+      el.addEventListener('change', e => {
+        const cb = e.target.closest ? e.target.closest('[data-ai-pseudo]') : null;
+        if (cb) setAutoPseudonymise(cb);
+      });
       el.addEventListener('click', e => {
         const fh = e.target.closest('[data-tk-fold]');
         if (fh) {
